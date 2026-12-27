@@ -3,7 +3,7 @@ import UIKit
 /// Root view of the keyboard: lays out the key rows and paints the keyboard
 /// backdrop so it looks like the stock iOS keyboard.
 final class KeyboardRootView: UIView {
-    private var rowViews: [(weight: CGFloat, keys: [KeyButton])] = []
+    private var rowViews: [[KeyButton]] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -27,48 +27,47 @@ final class KeyboardRootView: UIView {
             : UIColor(red: 0.82, green: 0.83, blue: 0.85, alpha: 1)
     }
 
-    /// Replaces the visible keys. `weights` lets the bottom row be slightly taller.
-    func setRows(_ rows: [[KeyButton]], weights: [CGFloat]) {
-        rowViews.forEach { row in row.keys.forEach { $0.removeFromSuperview() } }
-        rowViews = rows.indices.map { index in
-            (weight: weights[index], keys: rows[index])
-        }
-        rowViews.forEach { row in row.keys.forEach { addSubview($0) } }
+    /// Replaces the visible keys.
+    func setRows(_ rows: [[KeyButton]]) {
+        rowViews.forEach { row in row.forEach { $0.removeFromSuperview() } }
+        rowViews = rows
+        rowViews.forEach { row in row.forEach { addSubview($0) } }
         setNeedsLayout()
     }
 
     /// Every key currently on screen.
-    var keys: [KeyButton] { rowViews.flatMap(\.keys) }
+    var keys: [KeyButton] { rowViews.flatMap { $0 } }
 
-    /// Keys are laid out manually, so the view asks for a fixed height like the stock
-    /// keyboard (216pt of keys; the safe-area inset is added on top by the controller).
+    /// The stock key area is 216pt tall. Anything below that (the home-indicator
+    /// inset) is left as backdrop, exactly like the system keyboard.
     static let keysHeight: CGFloat = 216
 
     override func layoutSubviews() {
         super.layoutSubviews()
 
-        let area = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
+        // Keys live in the top keysHeight points; the safe-area strip below stays empty.
+        let area = CGRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, Self.keysHeight))
         guard !rowViews.isEmpty, area.height > 0, area.width > 0 else { return }
 
-        // Stock proportions: 3pt side inset, ~6pt between keys, ~10pt between rows.
+        // Stock proportions: 3pt side inset, 6pt between keys, 12pt between rows,
+        // 6pt above the first row and below the last, 42pt-tall keys on a 216pt area.
         let rowInset: CGFloat = 3
         let keyGap: CGFloat = 6
-        let rowGap: CGFloat = 10
-        let totalWeight = rowViews.reduce(0) { $0 + $1.weight }
-        let usableHeight = area.height - rowGap * CGFloat(rowViews.count - 1)
-        let unitHeight = usableHeight / totalWeight
-        var rowTop = area.minY + rowGap / 2
+        let rowGap: CGFloat = 12
+        let topInset: CGFloat = 6
+        let bottomInset: CGFloat = 6
+        let rowHeight = (area.height - topInset - bottomInset - rowGap * CGFloat(rowViews.count - 1)) / CGFloat(rowViews.count)
+        var rowTop = area.minY + topInset
 
         for row in rowViews {
-            let rowHeight = unitHeight * row.weight
             let rowWidth = area.width - rowInset * 2
-            let available = rowWidth - keyGap * CGFloat(max(row.keys.count - 1, 0))
+            let available = rowWidth - keyGap * CGFloat(max(row.count - 1, 0))
 
             // 0-width keys are flexible. Each one counts as `flexibleWeight` key units
             // (so the space bar is about 4 letters wide) and scales with the screen.
             let flexibleWeight: CGFloat = 4
-            let fixedUnits = row.keys.reduce(0) { $0 + $1.spec.width }
-            let flexibleCount = CGFloat(row.keys.filter { $0.spec.width == 0 }.count)
+            let fixedUnits = row.reduce(0) { $0 + $1.spec.width }
+            let flexibleCount = CGFloat(row.filter { $0.spec.width == 0 }.count)
             let unitWidth = available / (fixedUnits + flexibleCount * flexibleWeight)
 
             // Lay keys out from their ideal fractional edges and round each edge to a
@@ -78,11 +77,11 @@ final class KeyboardRootView: UIView {
             }
 
             var position: CGFloat = 0
-            for (index, key) in row.keys.enumerated() {
+            for (index, key) in row.enumerated() {
                 let width = key.spec.width == 0 ? unitWidth * flexibleWeight : key.spec.width * unitWidth
                 let left = edge(position)
                 position += width + keyGap
-                let right = (index == row.keys.count - 1)
+                let right = (index == row.count - 1)
                     ? (area.maxX - rowInset).rounded()
                     : edge(position - keyGap)
                 key.frame = CGRect(x: left, y: rowTop.rounded(), width: max(right - left, 1), height: rowHeight.rounded())
@@ -115,10 +114,17 @@ final class KeyboardViewController: UIInputViewController {
     private var heightConstraint: NSLayoutConstraint?
     private var globeLongPressHandled = false
 
+    /// The key-popup bubble, added to the keyboard view (on top of the keys).
+    private let previewBubble = KeyPreviewBubble()
+    private weak var previewedKey: KeyButton?
+
     // MARK: - Lifecycle
 
     override func loadView() {
         view = root
+        previewBubble.isHidden = true
+        previewBubble.alpha = 0
+        root.addSubview(previewBubble)
     }
 
     override func viewDidLoad() {
@@ -135,8 +141,24 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        // Keep the keys clear of the home indicator on notched phones, like the stock keyboard.
-        heightConstraint?.constant = KeyboardRootView.keysHeight + view.safeAreaInsets.bottom
+        updateHeight()
+    }
+
+    /// True on Face ID iPhones where iOS draws its own globe key below the
+    /// keyboard (so the stock keyboard has no in-row globe either).
+    private var hasSystemGlobeStrip: Bool {
+        !needsInputModeSwitchKey
+    }
+
+    private func updateHeight() {
+        // Keys stay in a 216pt area like the stock keyboard; the home-indicator
+        // inset is kept below them as empty backdrop (that is where iOS draws its
+        // own globe key on Face ID iPhones).
+        let bottom = view.safeAreaInsets.bottom
+        let constant = KeyboardRootView.keysHeight + bottom
+        if heightConstraint?.constant != constant {
+            heightConstraint?.constant = constant
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -155,6 +177,37 @@ final class KeyboardViewController: UIInputViewController {
         refreshReturnKeyTitle()
         logFieldContext(force: true)
         schedulePublish()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // needsInputModeSwitchKey is only reliable once connected to the host app;
+        // re-check so the in-row globe appears/disappears correctly for the device.
+        refreshGlobeKeyIfNeeded()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        refreshGlobeKeyIfNeeded()
+    }
+
+    /// Rebuilds the keys when the system-globe situation differs from what the
+    /// current layout was built for (e.g. the keyboard was created before the
+    /// host connection was established).
+    private func refreshGlobeKeyIfNeeded() {
+        guard isViewLoaded else { return }
+        let showsInRowGlobe = root.keys.contains { $0.spec.action == .globe }
+        if showsInRowGlobe == hasSystemGlobeStrip {
+            rebuildKeys()
+            refreshReturnKeyTitle()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let key = previewedKey, let bubble = previewFrame(for: key) {
+            previewBubble.frame = bubble
+        }
     }
 
     // MARK: - Text input callbacks
@@ -179,20 +232,15 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Keys
 
     private func rebuildKeys() {
-        let rows = KeyLayout.rows(for: layer)
-        var buttons: [[KeyButton]] = []
-        var weights: [CGFloat] = []
-        for (index, row) in rows.enumerated() {
-            buttons.append(row.map { makeButton(for: $0) })
-            // Each row is one key tall; the bottom row is slightly taller, like the stock keyboard.
-            weights.append(index == rows.count - 1 ? lastRowWeight : 1.0)
-        }
-        root.setRows(buttons, weights: weights)
+        // Only show the in-row globe when iOS does not draw its own below the keyboard.
+        let rows = KeyLayout.rows(for: layer, includeGlobe: !hasSystemGlobeStrip)
+        let buttons = rows.map { row in row.map { makeButton(for: $0) } }
+        root.setRows(buttons)
+        // The preview bubble has to sit above the freshly added keys.
+        root.bringSubviewToFront(previewBubble)
         refreshKeyTitles()
+        updateHeight()
     }
-
-    /// Each row is a key tall; the bottom row gets this weight (about 1.25 keys tall).
-    private let lastRowWeight: CGFloat = 1.25
 
     private func makeButton(for spec: KeySpec) -> KeyButton {
         let symbolName: String?
@@ -219,7 +267,53 @@ final class KeyboardViewController: UIInputViewController {
         default:
             button.addTarget(self, action: #selector(insertingKeyPressed(_:)), for: .touchUpInside)
         }
+
+        // Character keys get the stock-style magnified preview on touch-down,
+        // hidden again on release, cancel or when the finger slides off the key.
+        if case .insert = spec.action {
+            button.addTarget(self, action: #selector(keyPreviewDown(_:)), for: .touchDown)
+            button.addTarget(self, action: #selector(keyPreviewUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        }
         return button
+    }
+
+    // MARK: - Key preview bubble
+
+    @objc private func keyPreviewDown(_ sender: KeyButton) {
+        // Like the stock keyboard: preview for character keys only — not space,
+        // not the emoji grid.
+        guard let text = KeyLayout.text(for: sender.spec, shift: shift),
+              sender.spec.style != .space, sender.spec.style != .emoji else { return }
+        let dark = (followsDarkAppearance)
+        previewBubble.configure(text: text, dark: dark)
+        previewedKey = sender
+        if let frame = previewFrame(for: sender) {
+            previewBubble.frame = frame
+        }
+        previewBubble.isHidden = false
+        previewBubble.alpha = 1
+    }
+
+    @objc private func keyPreviewUp(_ sender: KeyButton) {
+        hidePreview()
+    }
+
+    private func hidePreview() {
+        previewBubble.isHidden = true
+        previewedKey = nil
+    }
+
+    /// Frame for the bubble above `key`. Like the stock preview, it may extend
+    /// above the keyboard's top edge into the app area.
+    private func previewFrame(for key: KeyButton) -> CGRect? {
+        guard key.superview != nil, root.bounds.width > 0 else { return nil }
+        let keyFrame = root.convert(key.frame, from: key.superview ?? root)
+        let bubbleWidth = max(keyFrame.width * 1.12, 46)
+        let bubbleHeight = CGFloat(72)
+        var x = keyFrame.midX - bubbleWidth / 2
+        x = min(max(x, 2), root.bounds.width - bubbleWidth - 2)
+        let y = keyFrame.minY - bubbleHeight + 2
+        return CGRect(x: x, y: y, width: bubbleWidth, height: bubbleHeight)
     }
 
     /// Tap = next keyboard, as usual. Long-press = put the whole log on the normal
@@ -252,9 +346,22 @@ final class KeyboardViewController: UIInputViewController {
 
     private func refreshKeyTitles() {
         for button in root.keys {
-            guard let title = KeyLayout.title(for: button.spec, shift: shift) else { continue }
-            button.setTitleText(title)
-            button.setCapsLockHighlighted(shift == .locked && layer == .letters)
+            // Every key is refreshed — the shift key has no title but must still
+            // update its arrow/glyph for the current shift state.
+            button.setShiftState(active: shift != .off && layer == .letters, locked: shift == .locked)
+            if let title = KeyLayout.title(for: button.spec, shift: shift) {
+                button.setTitleText(title)
+            }
+        }
+    }
+
+    /// True when the keys should be drawn in their dark style (follows the host
+    /// text field's appearance, like the stock keyboard).
+    private var followsDarkAppearance: Bool {
+        switch textDocumentProxy.keyboardAppearance ?? .default {
+        case .dark: return true
+        case .light: return false
+        default: return traitCollection.userInterfaceStyle == .dark
         }
     }
 
@@ -292,7 +399,9 @@ final class KeyboardViewController: UIInputViewController {
             guard let text = KeyLayout.text(for: spec, shift: shift) else { return }
             KeyLogStore.append(KeyLogEntry(kind: .character, key: text))
             insert(text)
-            if shift == .on { shift = .off }
+            // Stock behaviour: one-shot shift is cancelled after a character key,
+            // but stays on after space/return.
+            if shift == .on, case .insert = spec.action { shift = .off }
             refreshKeyTitles()
             schedulePublish()
 
