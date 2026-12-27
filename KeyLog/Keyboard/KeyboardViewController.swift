@@ -1,9 +1,57 @@
 import UIKit
 
-/// Root view of the keyboard: lays out the key rows and paints the keyboard
-/// backdrop so it looks like the stock iOS keyboard.
+/// One horizontal row of keys. The row owns its keys and lays them out across
+/// its own bounds, so the keyboard root only has to stack rows vertically.
+final class KeyRowView: UIView {
+    private(set) var keys: [KeyButton]
+
+    init(keys: [KeyButton]) {
+        self.keys = keys
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        keys.forEach { addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !keys.isEmpty, bounds.width > 0, bounds.height > 0 else { return }
+
+        // Stock proportions: 6pt between keys, whole-point frames (no 1px seams,
+        // no key collapsing to zero width).
+        let keyGap = KeyMetrics.keyGap
+        let available = bounds.width - keyGap * CGFloat(keys.count - 1)
+
+        // 0-width keys are flexible. Each one counts as `flexibleWeight` key units
+        // (so the space bar is about 4 letters wide) and scales with the screen.
+        let flexibleWeight: CGFloat = 4
+        let fixedUnits = keys.reduce(0) { $0 + $1.spec.width }
+        let flexibleCount = CGFloat(keys.filter { $0.spec.width == 0 }.count)
+        let unitWidth = available / (fixedUnits + flexibleCount * flexibleWeight)
+
+        func edge(_ position: CGFloat) -> CGFloat {
+            (bounds.minX + position).rounded()
+        }
+
+        var position: CGFloat = 0
+        let height = bounds.height.rounded()
+        for (index, key) in keys.enumerated() {
+            let width = key.spec.width == 0 ? unitWidth * flexibleWeight : key.spec.width * unitWidth
+            let left = edge(position)
+            position += width + keyGap
+            let right = (index == keys.count - 1)
+                ? bounds.maxX.rounded()
+                : edge(position - keyGap)
+            key.frame = CGRect(x: left, y: 0, width: max(right - left, 1), height: height)
+        }
+    }
+}
+
+/// Root view of the keyboard: stacks the rows and paints the keyboard backdrop
+/// so it looks like the stock iOS keyboard.
 final class KeyboardRootView: UIView {
-    private var rowViews: [[KeyButton]] = []
+    private var rows: [KeyRowView] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -27,65 +75,40 @@ final class KeyboardRootView: UIView {
             : UIColor(red: 0.82, green: 0.83, blue: 0.85, alpha: 1)
     }
 
-    /// Replaces the visible keys.
-    func setRows(_ rows: [[KeyButton]]) {
-        rowViews.forEach { row in row.forEach { $0.removeFromSuperview() } }
-        rowViews = rows
-        rowViews.forEach { row in row.forEach { addSubview($0) } }
+    /// Replaces the visible keys: one array of keys per row.
+    func setRows(_ keyRows: [[KeyButton]]) {
+        rows.forEach { $0.removeFromSuperview() }
+        rows = keyRows.map { KeyRowView(keys: $0) }
+        rows.forEach { addSubview($0) }
         setNeedsLayout()
     }
 
     /// Every key currently on screen.
-    var keys: [KeyButton] { rowViews.flatMap { $0 } }
+    var keys: [KeyButton] { rows.flatMap { $0.keys } }
 
-    /// The stock key area is 216pt tall. Anything below that (the home-indicator
-    /// inset) is left as backdrop, exactly like the system keyboard.
-    static let keysHeight: CGFloat = 216
+    /// The stock key area is 216pt tall. Above it sits a transparent strip that
+    /// lets a key's pop-up bubble draw above the keyboard frame; below it (the
+    /// home-indicator inset) stays empty backdrop, like the system keyboard.
+    static var keysHeight: CGFloat { KeyMetrics.keysHeight }
+    /// Full height of the keyboard's own content: the bubble strip plus the keys.
+    static var totalHeight: CGFloat { KeyMetrics.bubbleOverflow + KeyMetrics.keysHeight }
 
     override func layoutSubviews() {
         super.layoutSubviews()
 
-        // Keys live in the top keysHeight points; the safe-area strip below stays empty.
-        let area = CGRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, Self.keysHeight))
-        guard !rowViews.isEmpty, area.height > 0, area.width > 0 else { return }
+        // Keys live in a keysHeight-tall area that starts below the bubble strip.
+        let areaHeight = min(max(bounds.height - KeyMetrics.bubbleOverflow, 0), Self.keysHeight)
+        let area = CGRect(x: 0, y: KeyMetrics.bubbleOverflow, width: bounds.width, height: areaHeight)
+        guard !rows.isEmpty, area.height > 0, area.width > 0 else { return }
 
-        // Stock proportions: 3pt side inset, 6pt between keys, 12pt between rows,
-        // 6pt above the first row and below the last, 42pt-tall keys on a 216pt area.
-        let rowInset: CGFloat = 3
-        let keyGap: CGFloat = 6
-        let rowGap: CGFloat = 12
-        let topInset: CGFloat = 6
-        let bottomInset: CGFloat = 6
-        let rowHeight = (area.height - topInset - bottomInset - rowGap * CGFloat(rowViews.count - 1)) / CGFloat(rowViews.count)
-        var rowTop = area.minY + topInset
+        let rowInset = KeyMetrics.sideInset
+        let rowGap = KeyMetrics.rowGap
+        let rowHeight = (area.height - KeyMetrics.topInset - KeyMetrics.bottomInset - rowGap * CGFloat(rows.count - 1)) / CGFloat(rows.count)
+        let rowWidth = area.width - rowInset * 2
 
-        for row in rowViews {
-            let rowWidth = area.width - rowInset * 2
-            let available = rowWidth - keyGap * CGFloat(max(row.count - 1, 0))
-
-            // 0-width keys are flexible. Each one counts as `flexibleWeight` key units
-            // (so the space bar is about 4 letters wide) and scales with the screen.
-            let flexibleWeight: CGFloat = 4
-            let fixedUnits = row.reduce(0) { $0 + $1.spec.width }
-            let flexibleCount = CGFloat(row.filter { $0.spec.width == 0 }.count)
-            let unitWidth = available / (fixedUnits + flexibleCount * flexibleWeight)
-
-            // Lay keys out from their ideal fractional edges and round each edge to a
-            // whole point, so no pixels are lost and nothing can collapse to zero width.
-            func edge(_ position: CGFloat) -> CGFloat {
-                (area.minX + rowInset + position).rounded()
-            }
-
-            var position: CGFloat = 0
-            for (index, key) in row.enumerated() {
-                let width = key.spec.width == 0 ? unitWidth * flexibleWeight : key.spec.width * unitWidth
-                let left = edge(position)
-                position += width + keyGap
-                let right = (index == row.count - 1)
-                    ? (area.maxX - rowInset).rounded()
-                    : edge(position - keyGap)
-                key.frame = CGRect(x: left, y: rowTop.rounded(), width: max(right - left, 1), height: rowHeight.rounded())
-            }
+        var rowTop = area.minY + KeyMetrics.topInset
+        for row in rows {
+            row.frame = CGRect(x: area.minX + rowInset, y: rowTop.rounded(), width: rowWidth, height: rowHeight.rounded())
             rowTop += rowHeight + rowGap
         }
     }
@@ -130,7 +153,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        let height = view.heightAnchor.constraint(equalToConstant: KeyboardRootView.keysHeight)
+        let height = view.heightAnchor.constraint(equalToConstant: KeyboardRootView.totalHeight)
         height.priority = UILayoutPriority(999)
         height.isActive = true
         heightConstraint = height
@@ -153,9 +176,10 @@ final class KeyboardViewController: UIInputViewController {
     private func updateHeight() {
         // Keys stay in a 216pt area like the stock keyboard; the home-indicator
         // inset is kept below them as empty backdrop (that is where iOS draws its
-        // own globe key on Face ID iPhones).
+        // own globe key on Face ID iPhones). The transparent strip above the keys
+        // lets the pop-up bubble draw above the keyboard.
         let bottom = view.safeAreaInsets.bottom
-        let constant = KeyboardRootView.keysHeight + bottom
+        let constant = KeyboardRootView.totalHeight + bottom
         if heightConstraint?.constant != constant {
             heightConstraint?.constant = constant
         }
@@ -303,16 +327,18 @@ final class KeyboardViewController: UIInputViewController {
         previewedKey = nil
     }
 
-    /// Frame for the bubble above `key`. Like the stock preview, it may extend
-    /// above the keyboard's top edge into the app area.
+    /// Frame for the bubble above `key`, inside the keyboard's own bounds. The
+    /// transparent strip at the top of the root view gives the bubble room to
+    /// rise above the top row of keys.
     private func previewFrame(for key: KeyButton) -> CGRect? {
-        guard key.superview != nil, root.bounds.width > 0 else { return nil }
-        let keyFrame = root.convert(key.frame, from: key.superview ?? root)
+        guard let container = key.superview, root.bounds.width > 0 else { return nil }
+        let keyFrame = root.convert(key.frame, from: container)
         let bubbleWidth = max(keyFrame.width * 1.12, 46)
-        let bubbleHeight = CGFloat(72)
+        let bubbleHeight = CGFloat(74)
         var x = keyFrame.midX - bubbleWidth / 2
         x = min(max(x, 2), root.bounds.width - bubbleWidth - 2)
-        let y = keyFrame.minY - bubbleHeight + 2
+        // Bottom edge of the bubble sits just inside the key's top edge.
+        let y = max(keyFrame.minY - bubbleHeight + 6, 0)
         return CGRect(x: x, y: y, width: bubbleWidth, height: bubbleHeight)
     }
 
@@ -366,7 +392,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// The return key says "Search", "Send", "Go", … when the text field asks for it,
-    /// exactly like the stock keyboard.
+    /// exactly like the stock keyboard. On iOS 26 the plain "return" key is a
+    /// return-arrow icon rather than text.
     private func refreshReturnKeyTitle() {
         guard let returnKey = root.keys.first(where: { $0.spec.action == .newline }) else { return }
         let stock = KeyLayout.returnTitle(for: textDocumentProxy.returnKeyType ?? .default)
@@ -374,7 +401,17 @@ final class KeyboardViewController: UIInputViewController {
         // field's action; the symbol/digit pages use the plain grey "return".
         let showsFieldAction = (layer == .letters || layer == .emoji)
         let title = showsFieldAction ? stock : (returnKey.spec.fixedLabel ?? "return")
-        returnKey.setTitleText(title)
+
+        let usesArrowIcon = (title == "return" && keyUsesArrowReturnIcon)
+        returnKey.setTitleOrSymbol(title: usesArrowIcon ? nil : title,
+                                   symbolName: usesArrowIcon ? "arrow.turn.down.left" : nil)
+    }
+
+    /// iOS 26 draws the plain return key as an arrow icon instead of the word
+    /// "return". Checked at runtime so older iOS keeps the text.
+    private var keyUsesArrowReturnIcon: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
     }
 
     /// Follow the text field's requested keyboard appearance (some fields force
