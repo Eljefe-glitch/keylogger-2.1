@@ -12,6 +12,10 @@ final class KeyButton: UIButton {
     /// traits, so this matches what the system keyboard would do.
     var followsHostAppearance = true
 
+    /// Shift key state: off, one-shot (on) or locked (caps lock). Drawn the way iOS
+    /// draws it — inactive grey, active white with a filled arrow, caps lock arrow.
+    private var shiftActive = false
+
     init(spec: KeySpec, symbolName: String?) {
         self.spec = spec
         super.init(frame: .zero)
@@ -26,8 +30,7 @@ final class KeyButton: UIButton {
         clipsToBounds = true
 
         if let symbolName {
-            let config = UIImage.SymbolConfiguration(pointSize: Self.symbolPointSize(for: spec.style), weight: .regular)
-            setImage(UIImage(systemName: symbolName, withConfiguration: config), for: .normal)
+            setSymbol(named: symbolName, active: false)
         }
         refreshAppearance()
     }
@@ -35,10 +38,6 @@ final class KeyButton: UIButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override var isHighlighted: Bool {
-        didSet { refreshAppearance() }
-    }
-
-    override var isSelected: Bool {
         didSet { refreshAppearance() }
     }
 
@@ -53,9 +52,19 @@ final class KeyButton: UIButton {
         setTitle(text, for: .normal)
     }
 
-    /// Shows or hides the caps-lock highlighting (the shift key drawn inverted).
-    func setCapsLockHighlighted(_ highlighted: Bool) {
-        if spec.action == .shift { isSelected = highlighted }
+    /// Updates the shift key's glyph/colour: inactive arrow, filled arrow when a
+    /// one-shot shift is active, lock arrow for caps lock — like the stock keyboard.
+    func setShiftState(active: Bool, locked: Bool) {
+        guard spec.action == .shift else { return }
+        shiftActive = active
+        setSymbol(named: locked ? "capslock" : (active ? "shift.fill" : "shift"), active: active)
+        refreshAppearance()
+    }
+
+    private func setSymbol(named name: String, active: Bool) {
+        let pointSize = Self.symbolPointSize(for: spec.style)
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: active ? .semibold : .regular)
+        setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
     }
 
     /// Background colour for the key's style, given the current interface style.
@@ -80,28 +89,27 @@ final class KeyButton: UIButton {
 
     private func refreshAppearance() {
         let style = followsHostAppearance ? traitCollection.userInterfaceStyle : .light
-        let base = backgroundColor(for: style)
-        let foreground: UIColor = (style == .dark) ? .white : .black
+        let dark = (style == .dark)
 
         if spec.style == .emoji {
             // Borderless emoji cell: no resting background, grey highlight while pressed
             // (like the stock emoji keyboard).
             backgroundColor = isHighlighted ? UIColor(white: 0.50, alpha: 0.35) : .clear
             return
-        } else if isHighlighted {
-            backgroundColor = base.withAlphaComponent(0.55)
-            setTitleColor(foreground, for: .normal)
-            tintColor = foreground
-        } else if spec.action == .shift, isSelected {
-            // Caps lock: inverted (light key on dark, dark key on light), like iOS.
-            backgroundColor = (style == .dark) ? UIColor(white: 0.92, alpha: 1) : UIColor(white: 0.30, alpha: 1)
-            setTitleColor((style == .dark) ? .black : .white, for: .normal)
-            tintColor = (style == .dark) ? .black : .white
-        } else {
-            backgroundColor = base
-            setTitleColor(foreground, for: .normal)
-            tintColor = foreground
         }
+
+        var base = backgroundColor(for: style)
+        var foreground: UIColor = dark ? .white : .black
+
+        if spec.action == .shift, shiftActive {
+            // Active shift: lighter key with a black glyph, in both appearances (iOS style).
+            base = dark ? UIColor(white: 0.92, alpha: 1) : .white
+            foreground = .black
+        }
+
+        backgroundColor = isHighlighted ? base.withAlphaComponent(0.55) : base
+        setTitleColor(foreground, for: .normal)
+        tintColor = foreground
     }
 
     // MARK: - Style constants
@@ -127,5 +135,68 @@ final class KeyButton: UIButton {
         case .modifier, .special, .space: return 17
         case .emoji: return 24
         }
+    }
+}
+
+/// The magnified key preview ("pop-up") shown above a key while it is pressed,
+/// like the stock iOS keyboard's character preview.
+final class KeyPreviewBubble: UIView {
+    private let bodyView = UIView()
+    private let label = UILabel()
+    private let tailLayer = CAShapeLayer()
+    private var isDarkMode = false
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        bodyView.layer.cornerRadius = 10
+        bodyView.layer.cornerCurve = .continuous
+        bodyView.layer.shadowColor = UIColor.black.cgColor
+        bodyView.layer.shadowOpacity = 0.22
+        bodyView.layer.shadowRadius = 3
+        bodyView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        addSubview(bodyView)
+
+        label.textAlignment = .center
+        label.font = .systemFont(ofSize: 40, weight: .regular)
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
+        bodyView.addSubview(label)
+
+        layer.addSublayer(tailLayer)
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(text: String, dark: Bool) {
+        label.text = text
+        isDarkMode = dark
+        applyColors()
+    }
+
+    private func applyColors() {
+        let background: UIColor = isDarkMode ? UIColor(white: 0.52, alpha: 1) : .white
+        bodyView.backgroundColor = background
+        tailLayer.fillColor = background.cgColor
+        label.textColor = isDarkMode ? .white : .black
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let tailHeight: CGFloat = 7
+        bodyView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - tailHeight)
+        label.frame = bodyView.bounds.insetBy(dx: 4, dy: 2)
+
+        // Small downward-pointing tail under the bubble.
+        let path = UIBezierPath()
+        let halfWidth: CGFloat = 8
+        path.move(to: CGPoint(x: bounds.midX - halfWidth, y: bounds.height - tailHeight))
+        path.addLine(to: CGPoint(x: bounds.midX, y: bounds.height))
+        path.addLine(to: CGPoint(x: bounds.midX + halfWidth, y: bounds.height - tailHeight))
+        path.close()
+        tailLayer.path = path.cgPath
     }
 }
