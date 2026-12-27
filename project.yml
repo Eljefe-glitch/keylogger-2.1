@@ -1,0 +1,98 @@
+# XcodeGen spec for KeyLog. If you prefer no extra tool, create the two targets by
+# hand in Xcode: the app (KeyLog) and the keyboard extension (KeyLogKeyboard),
+# both compiling the Shared/ sources. No App Group is needed.
+#
+#   brew install xcodegen
+#   xcodegen generate
+#   open KeyLog.xcodeproj
+
+name: KeyLog
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  xcodeVersion: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # Your Apple Team ID (Signing & Capabilities). Free accounts work.
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  KeyLog:
+    type: application
+    platform: iOS
+    sources:
+      - path: KeyLog/App
+      - path: KeyLog/Shared
+    info:
+      path: KeyLog/App/Info.plist
+      properties:
+        CFBundleDisplayName: KeyLog
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.keylog
+        PRODUCT_NAME: KeyLog
+        INFOPLIST_FILE: KeyLog/App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+    dependencies:
+      - target: KeyLogKeyboard
+        embed: true
+
+  KeyLogKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: KeyLog/Keyboard
+      - path: KeyLog/Shared
+    info:
+      path: KeyLog/Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: KeyLog
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: en-US
+            RequestsOpenAccess: true
+            #
+            # OPTIONAL: uncomment to make the keyboard show up as "KeyLog" in the
+            # Settings › Keyboards list with your own icon. Without this, iOS shows
+            # the display name / generic extension icon.
+            #
+            # NSExtensionIconName: KeyLogIcon
+            NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).KeyboardViewController"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.keylog.keyboard
+        PRODUCT_NAME: KeyLogKeyboard
+        INFOPLIST_FILE: KeyLog/Keyboard/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+schemes:
+  KeyLog:
+    build:
+      targets:
+        KeyLog: all
+    run:
+      config: Debug
+    archive:
+      config: Release
