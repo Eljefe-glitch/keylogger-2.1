@@ -1,5 +1,26 @@
 import UIKit
 
+/// The design constants of the keyboard. Kept in one place so the metrics are
+/// easy to tune to match the stock iPhone keyboard.
+enum KeyMetrics {
+    /// Transparent strip above the keys so a key's pop-up bubble can be drawn
+    /// above the keyboard frame (a keyboard extension cannot draw outside its
+    /// own view). It also brings the total height up to the stock keyboard's.
+    static let bubbleOverflow: CGFloat = 41
+    /// Height of the key area itself, like the stock keyboard's 216pt.
+    static let keysHeight: CGFloat = 216
+    /// Corner radius of a key. iOS 26 ("Liquid Glass") keys are noticeably
+    /// rounder than older iOS keys.
+    static let cornerRadius: CGFloat = 11
+    /// Horizontal gap between keys.
+    static let keyGap: CGFloat = 6
+    /// Vertical gap between rows.
+    static let rowGap: CGFloat = 12
+    static let sideInset: CGFloat = 3
+    static let topInset: CGFloat = 6
+    static let bottomInset: CGFloat = 6
+}
+
 /// A single keyboard key. Draws its own rounded background and optional SF Symbol
 /// label, so no image assets are needed. Uses `UIButton` so taps work reliably
 /// inside a keyboard extension.
@@ -25,7 +46,7 @@ final class KeyButton: UIButton {
         titleLabel?.adjustsFontSizeToFitWidth = true
         titleLabel?.minimumScaleFactor = 0.7
         titleLabel?.lineBreakMode = .byClipping
-        layer.cornerRadius = 5
+        layer.cornerRadius = KeyMetrics.cornerRadius
         layer.cornerCurve = .continuous
         clipsToBounds = true
 
@@ -52,6 +73,18 @@ final class KeyButton: UIButton {
         setTitle(text, for: .normal)
     }
 
+    /// Sets either a text title or an SF Symbol (used for the return key, which
+    /// iOS 26 draws as an arrow icon when the field has no special action).
+    func setTitleOrSymbol(title: String?, symbolName: String?) {
+        setTitle(title, for: .normal)
+        guard let symbolName else {
+            setImage(nil, for: .normal)
+            return
+        }
+        let config = UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
+        setImage(UIImage(systemName: symbolName, withConfiguration: config), for: .normal)
+    }
+
     /// Updates the shift key's glyph/colour: inactive arrow, filled arrow when a
     /// one-shot shift is active, lock arrow for caps lock — like the stock keyboard.
     func setShiftState(active: Bool, locked: Bool) {
@@ -68,20 +101,17 @@ final class KeyButton: UIButton {
     }
 
     /// Background colour for the key's style, given the current interface style.
-    /// Colours are resolved against the *current* trait collection, so a keyboard
-    /// inside a light form on a dark-mode phone still looks like the system one.
+    /// iOS 26 gives all ordinary keys the same glass tint; only the primary
+    /// (return) key is blue.
     private func backgroundColor(for style: UIUserInterfaceStyle) -> UIColor {
         let dark = (style == .dark)
         switch spec.style {
-        case .standard:
-            return dark ? UIColor(white: 0.42, alpha: 1) : .white
-        case .modifier:
-            return dark ? UIColor(white: 0.30, alpha: 1) : UIColor(red: 0.67, green: 0.70, blue: 0.75, alpha: 1)
+        case .standard, .modifier, .space:
+            return dark ? UIColor(white: 0.30, alpha: 1) : UIColor(white: 1.0, alpha: 0.96)
         case .special:
-            return dark ? UIColor(red: 0.25, green: 0.47, blue: 0.96, alpha: 1)
-                        : UIColor(red: 0.20, green: 0.48, blue: 0.96, alpha: 1)
-        case .space:
-            return dark ? UIColor(white: 0.42, alpha: 1) : .white
+            // System blue, like the stock return key.
+            return dark ? UIColor(red: 0.15, green: 0.53, blue: 1.0, alpha: 1)
+                        : UIColor(red: 0.04, green: 0.48, blue: 1.0, alpha: 1)
         case .emoji:
             return .clear
         }
@@ -99,7 +129,8 @@ final class KeyButton: UIButton {
         }
 
         var base = backgroundColor(for: style)
-        var foreground: UIColor = dark ? .white : .black
+        // The blue return key always has white text/glyphs.
+        var foreground: UIColor = (spec.style == .special) ? .white : (dark ? .white : .black)
 
         if spec.action == .shift, shiftActive {
             // Active shift: lighter key with a black glyph, in both appearances (iOS style).
@@ -117,11 +148,12 @@ final class KeyButton: UIButton {
     private static func font(for style: KeyStyle) -> UIFont {
         switch style {
         case .standard:
-            return .systemFont(ofSize: 24, weight: .regular)
+            // iOS 26 uses a slightly heavier letter weight than older iOS.
+            return .systemFont(ofSize: 25, weight: .medium)
         case .modifier:
-            return .systemFont(ofSize: 16, weight: .regular)
+            return .systemFont(ofSize: 16, weight: .medium)
         case .special:
-            return .systemFont(ofSize: 16, weight: .semibold)
+            return .systemFont(ofSize: 17, weight: .semibold)
         case .space:
             return .systemFont(ofSize: 16, weight: .regular)
         case .emoji:
@@ -132,7 +164,7 @@ final class KeyButton: UIButton {
     private static func symbolPointSize(for style: KeyStyle) -> CGFloat {
         switch style {
         case .standard: return 20
-        case .modifier, .special, .space: return 17
+        case .modifier, .special, .space: return 18
         case .emoji: return 24
         }
     }
@@ -151,7 +183,7 @@ final class KeyPreviewBubble: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
 
-        bodyView.layer.cornerRadius = 10
+        bodyView.layer.cornerRadius = 13
         bodyView.layer.cornerCurve = .continuous
         bodyView.layer.shadowColor = UIColor.black.cgColor
         bodyView.layer.shadowOpacity = 0.22
@@ -160,7 +192,7 @@ final class KeyPreviewBubble: UIView {
         addSubview(bodyView)
 
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 40, weight: .regular)
+        label.font = .systemFont(ofSize: 38, weight: .medium)
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.6
         bodyView.addSubview(label)
