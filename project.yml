@@ -66,6 +66,8 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).KeyboardViewController"
           NSExtensionAttributes:
             IsASCIICapable: true
             PrefersRightToLeft: false
@@ -77,8 +79,6 @@ targets:
             # the display name / generic extension icon.
             #
             # NSExtensionIconName: KeyLogIcon
-            NSExtensionPointIdentifier: com.apple.keyboard-service
-          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).KeyboardViewController"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.keylog.keyboard
