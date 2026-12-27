@@ -1,0 +1,105 @@
+name: Build KeyLog IPA
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Select an Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          if [ -d /Applications/Xcode.app ]; then
+            sudo xcode-select -s /Applications/Xcode.app
+          else
+            NEWEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+            echo "Using $NEWEST"
+            sudo xcode-select -s "$NEWEST"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Apply bundle ID prefix
+        run: |
+          PREFIX="${{ vars.KEYLOG_BUNDLE_PREFIX }}"
+          if [ -z "$PREFIX" ]; then
+            echo "No KEYLOG_BUNDLE_PREFIX variable set — keeping com.example"
+            exit 0
+          fi
+          echo "Applying bundle prefix: $PREFIX"
+          sed -i '' "s/com\.example/$PREFIX/g" project.yml
+          grep -n "$PREFIX" project.yml || true
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Build for device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project KeyLog.xcodeproj \
+            -scheme KeyLog \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Package the .ipa
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name 'KeyLog.app' | head -n 1)
+          echo "App bundle: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ls -la Payload/KeyLog.app/PlugIns || true
+          zip -qry KeyLog.ipa Payload
+          ls -lh KeyLog.ipa
+
+      - name: Upload the IPA as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyLog-ipa
+          path: KeyLog.ipa
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish the IPA to Releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          echo "Publishing KeyLog.ipa as release $TAG"
+          gh release create "$TAG" KeyLog.ipa \
+            --title "KeyLog build ${GITHUB_RUN_NUMBER} (${SHORT_SHA})" \
+            --notes "Unsigned KeyLog.ipa built automatically from commit ${SHORT_SHA}. Download KeyLog.ipa and sideload it with Sideloadly." \
+            --latest
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/Logs
+            build.log
+          if-no-files-found: ignore
